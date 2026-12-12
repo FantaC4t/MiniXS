@@ -4,6 +4,44 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+fn vi_ultrawide_output(no_uw: Option<&str>, display_mode: Option<&str>) -> Option<(u32, u32)> {
+    if no_uw != Some("1") {
+        return None;
+    }
+    let (width, height) = display_mode?.trim().split_once(['x', 'X'])?;
+    let (width, height) = (
+        width.trim().parse::<u32>().ok()?,
+        height.trim().parse::<u32>().ok()?,
+    );
+    ((640..=7680).contains(&width) && (360..=4320).contains(&height)).then_some((width, height))
+}
+
+#[cfg(test)]
+mod vi_ultrawide_output_tests {
+    use super::vi_ultrawide_output;
+
+    #[test]
+    fn uses_valid_output_only_when_vi_ultrawide_is_active() {
+        assert_eq!(
+            vi_ultrawide_output(Some("1"), Some("3440x1440")),
+            Some((3440, 1440))
+        );
+        assert_eq!(
+            vi_ultrawide_output(Some("1"), Some("5120X1440")),
+            Some((5120, 1440))
+        );
+        assert_eq!(vi_ultrawide_output(None, Some("3440x1440")), None);
+        assert_eq!(vi_ultrawide_output(Some("0"), Some("3440x1440")), None);
+    }
+
+    #[test]
+    fn ignores_invalid_or_out_of_range_output_modes() {
+        assert_eq!(vi_ultrawide_output(Some("1"), Some("auto")), None);
+        assert_eq!(vi_ultrawide_output(Some("1"), Some("3440x0")), None);
+        assert_eq!(vi_ultrawide_output(Some("1"), Some("9000x1440")), None);
+    }
+}
+
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -201,7 +239,8 @@ pub fn run(
     larp_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
-    if let Some(res) = larp_hle::settings::requested_resolution() {
+    let requested_resolution = larp_hle::settings::requested_resolution();
+    if let Some(res) = requested_resolution {
         const STOCK_MODES: [(u32, u32); 5] = [
             (1280, 720),
             (1664, 936),
@@ -218,6 +257,17 @@ pub fn run(
         } else {
             crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
         }
+    } else if let Some(res) = vi_ultrawide_output(
+        std::env::var("VICTORY_NO_UW").ok().as_deref(),
+        std::env::var("VICTORY_DISPLAY_MODE").ok().as_deref(),
+    ) {
+        // VI-Ultrawide owns the game's resolution and HUD patches. Keep the
+        // host's UI composition and map coordinates in sync with its output.
+        let _ = larp_core::NATIVE_OUTPUT.set(res);
+        larp_core::logging::out_line(&format!(
+            "resolution     VI-Ultrawide injected output {}x{}; HUD composition follows",
+            res.0, res.1
+        ));
     }
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
